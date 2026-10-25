@@ -5,7 +5,10 @@
   "type": "module",
   "scripts": {
     "sync": "node --env-file=.env sync.js",
-    "sync:dry": "node --env-file=.env sync.js --dry-run"
+    "sync:dry": "node --env-file=.env sync.js --dry-run",
+    "sync:collections": "node --env-file=.env sync-collections.js",
+    "sync:collections:dry": "node --env-file=.env sync-collections.js --dry-run",
+    "sync:all": "npm run sync && npm run sync:collections"
   },
   "dependencies": {
     "playwright": "^1.64.1",

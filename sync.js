@@ -1,49 +1,8 @@
 import { renderScreenshot, closeBrowser } from './render.js';
-const CODEPEN_API = 'https://api.codepen.io/v2';
-const NOTION_API = 'https://api.notion.com/v1';
-const NOTION_VERSION = '2025-09-03';
-
-const { CODEPEN_API_KEY, NOTION_TOKEN, NOTION_DATA_SOURCE_ID } = process.env;
-const DRY_RUN = process.argv.includes('--dry-run');
-const limitArg = process.argv.find((arg) => arg.startsWith('--limit='));
-const LIMIT = limitArg ? Number(limitArg.split('=')[1]) : Infinity;
-
-if (!CODEPEN_API_KEY || !NOTION_TOKEN || !NOTION_DATA_SOURCE_ID) {
-  console.error('Missing CODEPEN_API_KEY, NOTION_TOKEN or NOTION_DATA_SOURCE_ID in .env');
-  process.exit(1);
-}
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-// All of your pens, following CodePen's Link: rel="next" pagination.
-async function fetchAllPens() {
-  const pens = [];
-  let url = `${CODEPEN_API}/pens?per_page=100`;
-  while (url) {
-    const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${CODEPEN_API_KEY}` },
-    });
-    if (!res.ok) throw new Error(`CodePen ${res.status}: ${await res.text()}`);
-    pens.push(...(await res.json()));
-    const next = (res.headers.get('link') || '').match(/<([^>]+)>;\s*rel="next"/);
-    url = next ? next[1] : null;
-  }
-  return pens;
-}
-
-async function notion(method, path, body) {
-  const res = await fetch(`${NOTION_API}${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${NOTION_TOKEN}`,
-      'Notion-Version': NOTION_VERSION,
-      'Content-Type': 'application/json',
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  if (!res.ok) throw new Error(`Notion ${res.status}: ${await res.text()}`);
-  return res.json();
-}
+import {
+  NOTION_API, NOTION_VERSION, NOTION_TOKEN, NOTION_DATA_SOURCE_ID, DRY_RUN, LIMIT,
+  sleep, sameMinute, codepenGetAll, notion, fetchAllPages, plainText,
+} from './lib.js';
 
 // Two steps: create an upload slot, then send the bytes to it. Returns its ID.
 async function uploadToNotion(image, filename) {
@@ -59,34 +18,29 @@ async function uploadToNotion(image, filename) {
   return upload.id;
 }
 
-// Existing rows, looked up by CodePen ID (preferred) or by URL (fallback).
+// Existing pen rows, looked up by CodePen ID (preferred) or by URL (fallback).
 async function fetchExistingRows() {
   const byPenId = new Map();
   const byUrl = new Map();
-  let cursor;
-  do {
-    const data = await notion('POST', `/data_sources/${NOTION_DATA_SOURCE_ID}/query`, {
-      page_size: 100,
-      ...(cursor && { start_cursor: cursor }),
-    });
-    for (const page of data.results) {
-      const url = page.properties.URL?.url;
-      const name = (page.properties.Name?.title ?? []).map((t) => t.plain_text).join('');
-      const created = (page.properties.Created?.date?.start) || null;
-      const updated = (page.properties.Updated?.date?.start) || null;
-      const description = (page.properties.Description?.rich_text ?? [])
-        .map((t) => t.plain_text)
-        .join('');
-      // const tags = (page.properties.Tags?.multi_select ?? []).map((option) => option.name);
-      const screenshot = page.properties.Screenshot?.files?.[0]?.external?.url ?? null;
-      const hasUpload = page.properties.Screenshot?.files?.[0]?.type === 'file';
-      const penId = (page.properties.ID?.rich_text ?? []).map((t) => t.plain_text).join('');
-      const row = { id: page.id, penId, url, name, description, /*tags,*/ created, updated, screenshot, hasUpload };
-      if (penId) byPenId.set(penId, row);
-      if (url) byUrl.set(url, row);
-    }
-    cursor = data.has_more ? data.next_cursor : undefined;
-  } while (cursor);
+  for (const page of await fetchAllPages()) {
+    const p = page.properties;
+    if (p.Select?.select?.name === 'Collection') continue; // sync-collections.js owns these
+    const row = {
+      id: page.id,
+      type: p.Select?.select?.name ?? null,
+      penId: plainText(p.ID?.rich_text),
+      url: p.URL?.url,
+      name: plainText(p.Name?.title),
+      description: plainText(p.Description?.rich_text),
+      // tags: (p.Tags?.multi_select ?? []).map((option) => option.name),
+      created: p.Created?.date?.start || null,
+      updated: p.Updated?.date?.start || null,
+      screenshot: p.Screenshot?.files?.[0]?.external?.url ?? null,
+      hasUpload: p.Screenshot?.files?.[0]?.type === 'file',
+    };
+    if (row.penId) byPenId.set(row.penId, row);
+    if (row.url) byUrl.set(row.url, row);
+  }
   return { byPenId, byUrl };
 }
 // V2 screenshots load anywhere. Classic ones (shots.codepen.io) sit behind a
@@ -99,6 +53,7 @@ function screenshotUrl(pen) {
 function toProperties(pen) {
   return {
     Name: { title: [{ text: { content: pen.title || 'Untitled' } }] },
+    Select: { select: { name: 'Pen' } },
     ID: { rich_text: [{ text: { content: pen.id } }] },
     URL: { url: pen.urls.editor },
     Created: { date: { start: pen.created_at } },
@@ -109,12 +64,6 @@ function toProperties(pen) {
     // Tags: { multi_select: (pen.tags || []).map((name) => ({ name })) },
   };
 }
-// Notion reformats dates (and may drop seconds), so compare to the minute.
-function sameMinute(a, b) {
-  if (!a || !b) return false;
-  return Math.floor(Date.parse(a) / 60000) === Math.floor(Date.parse(b) / 60000);
-}
-
 // Uploaded image wins; otherwise link V2's own screenshot; otherwise empty.
 function screenshotProperty(pen, uploadId) {
   if (uploadId) {
@@ -137,6 +86,7 @@ function hasChanged(row, pen) {
   const description = (pen.description || '').slice(0, 2000);
   // const tags = [...(pen.tags || [])].sort().join(',');
   return (
+    row.type !== 'Pen' ||
     row.penId !== pen.id ||
     row.url !== pen.urls.editor ||
     row.name !== title ||    row.description !== description ||
@@ -147,7 +97,7 @@ function hasChanged(row, pen) {
   );
 }
 async function main() {
-  const pens = await fetchAllPens();
+  const pens = await codepenGetAll('/pens');
   const { byPenId, byUrl } = await fetchExistingRows();
   console.log(`CodePen: ${pens.length} pens · Notion: ${byUrl.size} rows`);
 
