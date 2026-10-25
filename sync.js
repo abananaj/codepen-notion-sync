@@ -65,6 +65,7 @@ function toProperties(pen) {
   return {
     Name: { title: [{ text: { content: pen.title || 'Untitled' } }] },
     URL: { url: pen.urls.editor },
+    ID: { rich_text: [{ text: { content: pen.id } }] },
   };
 }
 
@@ -82,7 +83,7 @@ async function main() {
     const row = existing.get(pen.urls.editor);
 
     if (!row) {
-      console.log(`+ ${title}  ${pen.urls.editor}`);
+      console.log(`+ ${title}  ${pen.urls.editor} ${pen.id}`);
       if (!DRY_RUN) {
         await notion('POST', '/pages', {
           parent: { type: 'data_source_id', data_source_id: NOTION_DATA_SOURCE_ID },
