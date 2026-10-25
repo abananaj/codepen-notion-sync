@@ -41,9 +41,9 @@ async function notion(method, path, body) {
   if (!res.ok) throw new Error(`Notion ${res.status}: ${await res.text()}`);
   return res.json();
 }
-
-// Existing rows keyed by URL → { id, name }.
+// Existing rows, looked up by CodePen ID (preferred) or by URL (fallback).
 async function fetchExistingRows() {
+  const byPenId = new Map();
   const byUrl = new Map();
   let cursor;
   do {
@@ -60,16 +60,26 @@ async function fetchExistingRows() {
         .map((t) => t.plain_text)
         .join('');
       const tags = (page.properties.Tags?.multi_select ?? []).map((option) => option.name);
-      if (url) byUrl.set(url, { id: page.id, name, description, tags, created, updated });
+      const screenshot = page.properties.Screenshot?.files?.[0]?.external?.url ?? null;
+      const penId = (page.properties.ID?.rich_text ?? []).map((t) => t.plain_text).join('');
+      const row = { id: page.id, penId, url, name, description, tags, created, updated, screenshot };
+      if (penId) byPenId.set(penId, row);
+      if (url) byUrl.set(url, row);
     }
     cursor = data.has_more ? data.next_cursor : undefined;
   } while (cursor);
-  return byUrl;
+  return { byPenId, byUrl };
+}
+
+// The 800px screenshot, or null when CodePen has none.
+function screenshotUrl(pen) {
+  return pen.screenshot_urls?.large ?? null;
 }
 
 function toProperties(pen) {
   return {
     Name: { title: [{ text: { content: pen.title || 'Untitled' } }] },
+    ID: { rich_text: [{ text: { content: pen.id } }] },
     URL: { url: pen.urls.editor },
     Created: { date: { start: pen.created_at } },
     Updated: { date: { start: pen.updated_at } },
@@ -77,7 +87,17 @@ function toProperties(pen) {
       rich_text: pen.description ? [{ text: { content: pen.description.slice(0, 2000) } }] : [],
     },
     Tags: { multi_select: (pen.tags || []).map((name) => ({ name })) },
+    Screenshot: {
+      files: screenshotUrl(pen)
+        ? [{ type: 'external', name: 'screenshot.jpg', external: { url: screenshotUrl(pen) } }]
+        : [],
+    },
   };
+}
+// Notion reformats dates (and may drop seconds), so compare to the minute.
+function sameMinute(a, b) {
+  if (!a || !b) return false;
+  return Math.floor(Date.parse(a) / 60000) === Math.floor(Date.parse(b) / 60000);
 }
 // True when any synced field in Notion differs from CodePen.
 function hasChanged(row, pen) {
@@ -85,25 +105,26 @@ function hasChanged(row, pen) {
   const description = (pen.description || '').slice(0, 2000);
   const tags = [...(pen.tags || [])].sort().join(',');
   return (
-    row.name !== title ||
-    row.description !== description ||
+    row.penId !== pen.id ||
+    row.url !== pen.urls.editor ||
+    row.name !== title ||    row.description !== description ||
     [...row.tags].sort().join(',') !== tags ||
-    row.created !== pen.created_at ||
-    row.updated !== pen.updated_at
+    !sameMinute(row.created, pen.created_at) ||
+    !sameMinute(row.updated, pen.updated_at) ||
+    row.screenshot !== screenshotUrl(pen)
   );
 }
 async function main() {
   const pens = await fetchAllPens();
-  const existing = await fetchExistingRows();
-  console.log(`CodePen: ${pens.length} pens · Notion: ${existing.size} rows`);
+  const { byPenId, byUrl } = await fetchExistingRows();
+  console.log(`CodePen: ${pens.length} pens · Notion: ${byUrl.size} rows`);
 
-  let created = 0;
-  let renamed = 0;
+  let created = 0;  let updated = 0;
   let unchanged = 0;
 
   for (const pen of pens) {
     const title = pen.title || 'Untitled';
-    const row = existing.get(pen.urls.editor);
+    const row = byPenId.get(pen.id) ?? byUrl.get(pen.urls.editor);
 
     if (!row) {
       console.log(`+ ${title}  ${pen.urls.editor}`);
@@ -114,10 +135,10 @@ async function main() {
         });
       }
       created++;
-    } else if (row.name !== title) {
-      console.log(`~ ${row.name} → ${title}`);
+    } else if (hasChanged(row, pen)) {
+      console.log(`~ ${title}`);
       if (!DRY_RUN) await notion('PATCH', `/pages/${row.id}`, { properties: toProperties(pen) });
-      renamed++;
+      updated++;
     } else {
       unchanged++;
       continue;
@@ -128,7 +149,7 @@ async function main() {
   }
 
   console.log(
-    `${DRY_RUN ? '[dry run] ' : ''}created ${created} · renamed ${renamed} · unchanged ${unchanged}`,
+    `${DRY_RUN ? '[dry run] ' : ''}created ${created} · updated ${updated} · unchanged ${unchanged}`,
   );
 }
 
