@@ -6,5 +6,9 @@
   "scripts": {
     "sync": "node --env-file=.env sync.js",
     "sync:dry": "node --env-file=.env sync.js --dry-run"
+  },
+  "dependencies": {
+    "playwright": "^1.64.1",
+    "sass": "^1.106.1"
   }
 }
