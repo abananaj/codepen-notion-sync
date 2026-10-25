@@ -54,7 +54,13 @@ async function fetchExistingRows() {
     for (const page of data.results) {
       const url = page.properties.URL?.url;
       const name = (page.properties.Name?.title ?? []).map((t) => t.plain_text).join('');
-      if (url) byUrl.set(url, { id: page.id, name });
+      const created = (page.properties.Created?.date?.start) || null;
+      const updated = (page.properties.Updated?.date?.start) || null;
+      const description = (page.properties.Description?.rich_text ?? [])
+        .map((t) => t.plain_text)
+        .join('');
+      const tags = (page.properties.Tags?.multi_select ?? []).map((option) => option.name);
+      if (url) byUrl.set(url, { id: page.id, name, description, tags, created, updated });
     }
     cursor = data.has_more ? data.next_cursor : undefined;
   } while (cursor);
@@ -65,9 +71,27 @@ function toProperties(pen) {
   return {
     Name: { title: [{ text: { content: pen.title || 'Untitled' } }] },
     URL: { url: pen.urls.editor },
+    Created: { date: { start: pen.created_at } },
+    Updated: { date: { start: pen.updated_at } },
+    Description: {
+      rich_text: pen.description ? [{ text: { content: pen.description.slice(0, 2000) } }] : [],
+    },
+    Tags: { multi_select: (pen.tags || []).map((name) => ({ name })) },
   };
 }
-
+// True when any synced field in Notion differs from CodePen.
+function hasChanged(row, pen) {
+  const title = pen.title || 'Untitled';
+  const description = (pen.description || '').slice(0, 2000);
+  const tags = [...(pen.tags || [])].sort().join(',');
+  return (
+    row.name !== title ||
+    row.description !== description ||
+    [...row.tags].sort().join(',') !== tags ||
+    row.created !== pen.created_at ||
+    row.updated !== pen.updated_at
+  );
+}
 async function main() {
   const pens = await fetchAllPens();
   const existing = await fetchExistingRows();
