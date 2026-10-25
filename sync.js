@@ -77,11 +77,11 @@ async function fetchExistingRows() {
       const description = (page.properties.Description?.rich_text ?? [])
         .map((t) => t.plain_text)
         .join('');
-      const tags = (page.properties.Tags?.multi_select ?? []).map((option) => option.name);
+      // const tags = (page.properties.Tags?.multi_select ?? []).map((option) => option.name);
       const screenshot = page.properties.Screenshot?.files?.[0]?.external?.url ?? null;
       const hasUpload = page.properties.Screenshot?.files?.[0]?.type === 'file';
       const penId = (page.properties.ID?.rich_text ?? []).map((t) => t.plain_text).join('');
-      const row = { id: page.id, penId, url, name, description, tags, created, updated, screenshot, hasUpload };
+      const row = { id: page.id, penId, url, name, description, /*tags,*/ created, updated, screenshot, hasUpload };
       if (penId) byPenId.set(penId, row);
       if (url) byUrl.set(url, row);
     }
@@ -106,7 +106,7 @@ function toProperties(pen) {
     Description: {
       rich_text: pen.description ? [{ text: { content: pen.description.slice(0, 2000) } }] : [],
     },
-    Tags: { multi_select: (pen.tags || []).map((name) => ({ name })) },
+    // Tags: { multi_select: (pen.tags || []).map((name) => ({ name })) },
   };
 }
 // Notion reformats dates (and may drop seconds), so compare to the minute.
@@ -135,12 +135,12 @@ function needsRender(row, pen) {
 function hasChanged(row, pen) {
   const title = pen.title || 'Untitled';
   const description = (pen.description || '').slice(0, 2000);
-  const tags = [...(pen.tags || [])].sort().join(',');
+  // const tags = [...(pen.tags || [])].sort().join(',');
   return (
     row.penId !== pen.id ||
     row.url !== pen.urls.editor ||
     row.name !== title ||    row.description !== description ||
-    [...row.tags].sort().join(',') !== tags ||
+    // [...row.tags].sort().join(',') !== tags ||
     !sameMinute(row.created, pen.created_at) ||
     !sameMinute(row.updated, pen.updated_at) ||
     row.screenshot !== screenshotUrl(pen)
