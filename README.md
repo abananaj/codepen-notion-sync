@@ -6,14 +6,14 @@ You want your CodePen pens listed in the Notion database **Demos & codepens**, c
 
 How it works: fetch every pen from the CodePen REST API v2 → fetch every existing row from the Notion database → for each pen, create a row if its URL isn't in Notion yet, or rename the row if the title changed. Re-running is safe; unchanged pens are skipped.
 
-| Thing                 | Value                                                                 |
-| --------------------- | --------------------------------------------------------------------- |
-| Project folder        | `C:\Users\annaj\1_Projects\_Apps\codepen-notion-sync` (change freely) |
-| Notion database       | Demos & codepens (under Notepad), currently empty                     |
-| Notion data source ID | `404f07d0-5367-80de-9d6b-000b4e3c4c70`                                |
-| Match key             | `URL` (the pen's `urls.editor`)                                       |
-| CodePen endpoint      | `GET https://api.codepen.io/v2/pens`                                  |
-| Notion API version    | `2025-09-03` (data-source endpoints)                                  |
+| Thing                    | Value                                                                  |
+| ------------------------ | ---------------------------------------------------------------------- |
+| Project folder           | `C:\Users\annaj\1_Projects\_Apps\codepen-notion-sync` (change freely)  |
+| Notion database          | Demos & codepens (under Notepad), currently empty                      |
+| Notion data source ID    | `404f07d0-5367-80de-9d6b-000b4e3c4c70`                                 |
+| Match key                | `URL` (the pen's `urls.editor`)                                        |
+| CodePen endpoint         | `GET https://api.codepen.io/v2/pens` (REST API v2, current)            |
+| Notion API version       | `2025-09-03` (data-source endpoints)                                   |
 
 ---
 
@@ -48,14 +48,14 @@ Create these four files.
 
 ```json
 {
-	"name": "codepen-notion-sync",
-	"version": "0.1.0",
-	"private": true,
-	"type": "module",
-	"scripts": {
-		"sync": "node --env-file=.env sync.js",
-		"sync:dry": "node --env-file=.env sync.js --dry-run"
-	}
+  "name": "codepen-notion-sync",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync": "node --env-file=.env sync.js",
+    "sync:dry": "node --env-file=.env sync.js --dry-run"
+  }
 }
 ```
 
@@ -79,118 +79,120 @@ sync.log
 ## Step 5 — Write `sync.js`
 
 ```js
-const CODEPEN_API = "https://api.codepen.io/v2"
-const NOTION_API = "https://api.notion.com/v1"
-const NOTION_VERSION = "2025-09-03"
+const CODEPEN_API = 'https://api.codepen.io/v2';
+const NOTION_API = 'https://api.notion.com/v1';
+const NOTION_VERSION = '2025-09-03';
 
-const { CODEPEN_API_KEY, NOTION_TOKEN, NOTION_DATA_SOURCE_ID } = process.env
-const DRY_RUN = process.argv.includes("--dry-run")
+const { CODEPEN_API_KEY, NOTION_TOKEN, NOTION_DATA_SOURCE_ID } = process.env;
+const DRY_RUN = process.argv.includes('--dry-run');
 
 if (!CODEPEN_API_KEY || !NOTION_TOKEN || !NOTION_DATA_SOURCE_ID) {
-	console.error("Missing CODEPEN_API_KEY, NOTION_TOKEN or NOTION_DATA_SOURCE_ID in .env")
-	process.exit(1)
+  console.error('Missing CODEPEN_API_KEY, NOTION_TOKEN or NOTION_DATA_SOURCE_ID in .env');
+  process.exit(1);
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // All of your pens, following CodePen's Link: rel="next" pagination.
 async function fetchAllPens() {
-	const pens = []
-	let url = `${CODEPEN_API}/pens?per_page=100`
-	while (url) {
-		const res = await fetch(url, {
-			headers: { Authorization: `Bearer ${CODEPEN_API_KEY}` },
-		})
-		if (!res.ok) throw new Error(`CodePen ${res.status}: ${await res.text()}`)
-		pens.push(...(await res.json()))
-		const next = (res.headers.get("link") || "").match(/<([^>]+)>;\s*rel="next"/)
-		url = next ? next[1] : null
-	}
-	return pens
+  const pens = [];
+  let url = `${CODEPEN_API}/pens?per_page=100`;
+  while (url) {
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${CODEPEN_API_KEY}` },
+    });
+    if (!res.ok) throw new Error(`CodePen ${res.status}: ${await res.text()}`);
+    pens.push(...(await res.json()));
+    const next = (res.headers.get('link') || '').match(/<([^>]+)>;\s*rel="next"/);
+    url = next ? next[1] : null;
+  }
+  return pens;
 }
 
 async function notion(method, path, body) {
-	const res = await fetch(`${NOTION_API}${path}`, {
-		method,
-		headers: {
-			Authorization: `Bearer ${NOTION_TOKEN}`,
-			"Notion-Version": NOTION_VERSION,
-			"Content-Type": "application/json",
-		},
-		body: body ? JSON.stringify(body) : undefined,
-	})
-	if (!res.ok) throw new Error(`Notion ${res.status}: ${await res.text()}`)
-	return res.json()
+  const res = await fetch(`${NOTION_API}${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${NOTION_TOKEN}`,
+      'Notion-Version': NOTION_VERSION,
+      'Content-Type': 'application/json',
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) throw new Error(`Notion ${res.status}: ${await res.text()}`);
+  return res.json();
 }
 
 // Existing rows keyed by URL → { id, name }.
 async function fetchExistingRows() {
-	const byUrl = new Map()
-	let cursor
-	do {
-		const data = await notion("POST", `/data_sources/${NOTION_DATA_SOURCE_ID}/query`, {
-			page_size: 100,
-			...(cursor && { start_cursor: cursor }),
-		})
-		for (const page of data.results) {
-			const url = page.properties.URL?.url
-			const name = (page.properties.Name?.title ?? []).map((t) => t.plain_text).join("")
-			if (url) byUrl.set(url, { id: page.id, name })
-		}
-		cursor = data.has_more ? data.next_cursor : undefined
-	} while (cursor)
-	return byUrl
+  const byUrl = new Map();
+  let cursor;
+  do {
+    const data = await notion('POST', `/data_sources/${NOTION_DATA_SOURCE_ID}/query`, {
+      page_size: 100,
+      ...(cursor && { start_cursor: cursor }),
+    });
+    for (const page of data.results) {
+      const url = page.properties.URL?.url;
+      const name = (page.properties.Name?.title ?? []).map((t) => t.plain_text).join('');
+      if (url) byUrl.set(url, { id: page.id, name });
+    }
+    cursor = data.has_more ? data.next_cursor : undefined;
+  } while (cursor);
+  return byUrl;
 }
 
 function toProperties(pen) {
-	return {
-		Name: { title: [{ text: { content: pen.title || "Untitled" } }] },
-		URL: { url: pen.urls.editor },
-	}
+  return {
+    Name: { title: [{ text: { content: pen.title || 'Untitled' } }] },
+    URL: { url: pen.urls.editor },
+  };
 }
 
 async function main() {
-	const pens = await fetchAllPens()
-	const existing = await fetchExistingRows()
-	console.log(`CodePen: ${pens.length} pens · Notion: ${existing.size} rows`)
+  const pens = await fetchAllPens();
+  const existing = await fetchExistingRows();
+  console.log(`CodePen: ${pens.length} pens · Notion: ${existing.size} rows`);
 
-	let created = 0
-	let renamed = 0
-	let unchanged = 0
+  let created = 0;
+  let renamed = 0;
+  let unchanged = 0;
 
-	for (const pen of pens) {
-		const title = pen.title || "Untitled"
-		const row = existing.get(pen.urls.editor)
+  for (const pen of pens) {
+    const title = pen.title || 'Untitled';
+    const row = existing.get(pen.urls.editor);
 
-		if (!row) {
-			console.log(`+ ${title}  ${pen.urls.editor}`)
-			if (!DRY_RUN) {
-				await notion("POST", "/pages", {
-					parent: { type: "data_source_id", data_source_id: NOTION_DATA_SOURCE_ID },
-					properties: toProperties(pen),
-				})
-			}
-			created++
-		} else if (row.name !== title) {
-			console.log(`~ ${row.name} → ${title}`)
-			if (!DRY_RUN) await notion("PATCH", `/pages/${row.id}`, { properties: toProperties(pen) })
-			renamed++
-		} else {
-			unchanged++
-			continue
-		}
+    if (!row) {
+      console.log(`+ ${title}  ${pen.urls.editor}`);
+      if (!DRY_RUN) {
+        await notion('POST', '/pages', {
+          parent: { type: 'data_source_id', data_source_id: NOTION_DATA_SOURCE_ID },
+          properties: toProperties(pen),
+        });
+      }
+      created++;
+    } else if (row.name !== title) {
+      console.log(`~ ${row.name} → ${title}`);
+      if (!DRY_RUN) await notion('PATCH', `/pages/${row.id}`, { properties: toProperties(pen) });
+      renamed++;
+    } else {
+      unchanged++;
+      continue;
+    }
 
-		// Stay under Notion's ~3 requests/second average.
-		if (!DRY_RUN) await sleep(350)
-	}
+    // Stay under Notion's ~3 requests/second average.
+    if (!DRY_RUN) await sleep(350);
+  }
 
-	console.log(`${DRY_RUN ? "[dry run] " : ""}created ${created} · renamed ${renamed} · unchanged ${unchanged}`)
+  console.log(
+    `${DRY_RUN ? '[dry run] ' : ''}created ${created} · renamed ${renamed} · unchanged ${unchanged}`,
+  );
 }
 
 main().catch((err) => {
-	console.error(err.message)
-	process.exit(1)
-})
+  console.error(err.message);
+  process.exit(1);
+});
 ```
 
 ## Step 6 — Dry run, then real run
@@ -215,14 +217,14 @@ Run `npm run sync` again. Expect `created 0 · renamed 0 · unchanged N`. Then r
 
 Windows **Task Scheduler** → **Create Basic Task**:
 
-| Field     | Value                                                       |
-| --------- | ----------------------------------------------------------- |
-| Name      | `CodePen → Notion sync`                                     |
-| Trigger   | Daily, then in Properties → Triggers → repeat every 6 hours |
-| Action    | Start a program                                             |
-| Program   | `cmd.exe`                                                   |
-| Arguments | `/c node --env-file=.env sync.js >> sync.log 2>&1`          |
-| Start in  | `C:\Users\annaj\1_Projects\_Apps\codepen-notion-sync`       |
+| Field          | Value                                                         |
+| -------------- | ------------------------------------------------------------- |
+| Name           | `CodePen → Notion sync`                                       |
+| Trigger        | Daily, then in Properties → Triggers → repeat every 6 hours   |
+| Action         | Start a program                                               |
+| Program        | `cmd.exe`                                                     |
+| Arguments      | `/c node --env-file=.env sync.js >> sync.log 2>&1`            |
+| Start in       | `C:\Users\annaj\1_Projects\_Apps\codepen-notion-sync`         |
 
 Check `sync.log` after the first scheduled run.
 
@@ -230,15 +232,15 @@ Check `sync.log` after the first scheduled run.
 
 ## Troubleshooting
 
-| Error                             | Cause / fix                                                                   |
-| --------------------------------- | ----------------------------------------------------------------------------- |
-| `CodePen 401` / `UNAUTHENTICATED` | Wrong or rotated `CODEPEN_API_KEY`.                                           |
-| `CodePen 403` / `FORBIDDEN`       | Free plan hitting non-public pens; PRO needed for those.                      |
-| `CodePen 429`                     | Rate limit (Free: 100 req/hour, 1,000 reads/day). Wait and retry.             |
-| `Notion 401`                      | Wrong `NOTION_TOKEN`.                                                         |
-| `Notion 404 object_not_found`     | Integration not connected to the database (Step 2.4) or wrong data source ID. |
-| `Notion 400 validation_error`     | A property name doesn't match — must be exactly `Name` and `URL`.             |
-| `Missing ... in .env`             | `.env` not in the folder you ran from, or a key is blank.                     |
+| Error                                   | Cause / fix                                                                        |
+| --------------------------------------- | ---------------------------------------------------------------------------------- |
+| `CodePen 401` / `UNAUTHENTICATED`       | Wrong or rotated `CODEPEN_API_KEY`.                                                |
+| `CodePen 403` / `FORBIDDEN`             | Free plan hitting non-public pens; PRO needed for those.                           |
+| `CodePen 429`                           | Rate limit (Free: 100 req/hour, 1,000 reads/day). Wait and retry.                  |
+| `Notion 401`                            | Wrong `NOTION_TOKEN`.                                                              |
+| `Notion 404 object_not_found`           | Integration not connected to the database (Step 2.4) or wrong data source ID.     |
+| `Notion 400 validation_error`           | A property name doesn't match — must be exactly `Name` and `URL`.                  |
+| `Missing ... in .env`                   | `.env` not in the folder you ran from, or a key is blank.                          |
 
 ## Known limits of v1
 
@@ -252,7 +254,7 @@ Add to `toProperties` and the comparison: `ID` ← `pen.id` (text, becomes the m
 
 ## Sources
 
-- CodePen REST API v2 — https://blog.codepen.io/docs/api/api-v2/rest-api-v2/ (read from your Notion clip saved 2026-10-23)
+- CodePen REST API v2 — https://blog.codepen.io/docs/api/api-v2/rest-api-v2/ (opened live 2026-10-24; page last updated October 1, 2026)
 - CodePen API v2 keys & limits — https://blog.codepen.io/docs/api/api-v2/ (opened)
 - Notion 2025-09-03 upgrade guide — https://developers.notion.com/docs/upgrade-guide-2025-09-03 (opened)
 - Notion query a data source — https://developers.notion.com/reference/query-a-data-source (opened)
