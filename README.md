@@ -1,8 +1,10 @@
 # CodePen → Notion sync (v1: Name + URL)
 
+Sync private & public CodePen.io pens with Notion database using Notion API & Codepen API via script with no AI.
+
 ## Context
 
-You want your CodePen pens listed in the Notion database **Demos & codepens**, created and kept current by a plain script you own and run yourself — no AI in the loop. This first version syncs only two fields: the pen title into `Name` (title property) and the pen's editor URL into `URL` (URL property). It's a fresh, standalone project with zero npm dependencies (Node 25's built-in `fetch` and `--env-file`), so later fields (ID, dates, screenshot) slot in as one-line additions.
+ This first version syncs only two fields: the pen title into `Name` (title property) and the pen's editor URL into `URL` (URL property). It's a fresh, standalone project with zero npm dependencies (Node 25's built-in `fetch` and `--env-file`), so later fields (ID, dates, screenshot) slot in as one-line additions.
 
 How it works: fetch every pen from the CodePen REST API v2 → fetch every existing row from the Notion database → for each pen, create a row if its URL isn't in Notion yet, or rename the row if the title changed. Re-running is safe; unchanged pens are skipped.
 
